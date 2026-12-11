@@ -1,0 +1,1 @@
+../../.k-playbook/share/commands/k-doc-inventory.md

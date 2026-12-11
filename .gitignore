@@ -1,0 +1,14 @@
+# Python: Bytecode, virtuelle Umgebung und Build-Ergebnisse.
+__pycache__/
+*.py[cod]
+/.venv/
+/build/
+/dist/
+*.egg-info/
+
+# Mitschnitte des Playwright-Browsers aus Claude-Sitzungen.
+/.playwright-mcp/
+
+# Windows legt beim Herunterladen neben jede Datei eine solche Datei; sie nennt die
+# Herkunftsadresse und gehört nicht ins Repo.
+*:Zone.Identifier
