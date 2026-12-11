@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "k-bilder"
+version = "0.1.0"
+description = "Kommandozeilenwerkzeug, das Bilder über die OpenAI-Bild-API erzeugt und bearbeitet"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "openai>=1.50",
+    "Pillow>=10",
+    "tomli>=2; python_version < '3.11'",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+k-bilder = "k_bilder.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/k_bilder"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
