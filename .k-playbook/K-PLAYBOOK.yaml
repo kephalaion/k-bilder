@@ -8,7 +8,7 @@ schema_version: 3
 project:
   # Ort des Projekt-Repositorys, relativ zum Hauptverzeichnis.
   repo_root: .
-  vcs: none
+  vcs: git
 
 kephalaion:
   hub: vm
@@ -47,7 +47,7 @@ maintenance:
   daily:
     - docs-backup
   backup:
-    enabled: false
+    enabled: true
     source: docs
     target: keph-backup/docs
     git:
