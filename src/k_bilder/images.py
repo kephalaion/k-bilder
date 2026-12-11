@@ -188,7 +188,7 @@ def to_sticker(image) -> bytes:
     scale = STICKER_EDGE / max(image.width, image.height)
     width = max(1, round(image.width * scale))
     height = max(1, round(image.height * scale))
-    image = image.resize((width, height), Image.LANCZOS)
+    image = image.resize((width, height), Image.Resampling.LANCZOS)
     if (width, height) != (STICKER_EDGE, STICKER_EDGE):
         canvas = Image.new("RGBA", (STICKER_EDGE, STICKER_EDGE), (0, 0, 0, 0))
         canvas.paste(

@@ -1,5 +1,6 @@
 """k-bilder gen mit gemocktem Client: Aufruf, Ausgabe, Stufen, Prüfungen vor dem Aufruf."""
 
+import importlib
 import io
 import json
 
@@ -11,9 +12,9 @@ from k_bilder import cli
 from conftest import REAL_USAGE, SECRET, make_image, make_response
 
 try:  # Das SDK baut ab Version 3 auf httpx2, davor auf httpx.
-    import httpx2 as httpx
+    httpx = importlib.import_module("httpx2")
 except ImportError:
-    import httpx
+    httpx = importlib.import_module("httpx")
 
 
 def gen(*args):
@@ -351,8 +352,8 @@ def test_size_and_quality_from_the_answer_are_checked(image_client, capsys):
     # Das SDK baut Antworten ohne Prüfung der Werte (construct); ein Proxy kann
     # also beliebigen Text in size und quality liefern.
     response = make_response([make_image()])
-    response.size = "1024x1024\nboese"
-    response.quality = "\x1b[31m"
+    setattr(response, "size", "1024x1024\nboese")
+    setattr(response, "quality", "\x1b[31m")
     image_client(response)
     assert gen("-o", "bild.webp", "--prompt", "x", "--json") == 0
     result = json.loads(capsys.readouterr().out)

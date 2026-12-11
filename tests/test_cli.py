@@ -2,6 +2,7 @@
 
 import argparse
 import ast
+import errno
 import inspect
 import os
 import subprocess
@@ -181,11 +182,11 @@ def test_translation_table_knows_every_text_of_this_python():
 
 
 def test_translation_leaves_argparse_untouched_for_others(capsys):
-    original = (argparse._, argparse.ngettext)
+    original = (getattr(argparse, "_"), getattr(argparse, "ngettext"))
     with pytest.raises(SystemExit):
         cli.main(["foo"])
     capsys.readouterr()
-    assert (argparse._, argparse.ngettext) == original
+    assert (getattr(argparse, "_"), getattr(argparse, "ngettext")) == original
     plain = argparse.ArgumentParser(prog="fremd")
     with pytest.raises(SystemExit):
         plain.parse_args(["--bogus"])
@@ -319,3 +320,26 @@ def test_tier_name_with_line_break_stays_one_line(write_config, monkeypatch, cap
 )
 def test_one_line(text, expected):
     assert one_line(text) == expected
+
+
+class _FullStdout:
+    """stdout, dessen Schreiben scheitert wie auf einer vollen Platte."""
+
+    def write(self, text):
+        return len(text)
+
+    def flush(self):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def fileno(self):
+        raise ValueError("kein Dateideskriptor")
+
+
+def test_stdout_that_cannot_be_written_is_one_line(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "cmd_models", lambda args: 0)
+    monkeypatch.setattr(sys, "stdout", _FullStdout())
+    assert cli.main(["models"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("k-bilder: Die Ausgabe ließ sich nicht schreiben: ")
+    assert err.count("\n") == 1
+    assert "Traceback" not in err

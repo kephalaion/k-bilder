@@ -20,7 +20,7 @@ from __future__ import annotations
 import argparse
 import sys
 from contextlib import contextmanager
-from typing import Iterator
+from typing import Generator
 
 from .errors import one_line
 
@@ -94,7 +94,7 @@ def _translate_plural(singular: str, plural: str, count: int) -> str:
 
 
 @contextmanager
-def german_texts() -> Iterator[None]:
+def german_texts() -> Generator[None, None, None]:
     """Lässt argparse innerhalb des Blocks die deutschen Texte verwenden."""
     missing = object()
     saved = (getattr(argparse, "_", missing), getattr(argparse, "ngettext", missing))
@@ -128,23 +128,23 @@ class GermanArgumentParser(argparse.ArgumentParser):
         with german_texts():
             return super().add_subparsers(**kwargs)
 
-    def parse_args(self, args=None, namespace=None):
+    def parse_args(self, *args, **kwargs):
         # Eigens umhüllt: Die Meldung zu unbekannten Argumenten entsteht hier,
         # nicht in parse_known_args.
         with german_texts():
-            return super().parse_args(args, namespace)
+            return super().parse_args(*args, **kwargs)
 
-    def parse_intermixed_args(self, args=None, namespace=None):
+    def parse_intermixed_args(self, *args, **kwargs):
         with german_texts():
-            return super().parse_intermixed_args(args, namespace)
+            return super().parse_intermixed_args(*args, **kwargs)
 
-    def parse_known_args(self, args=None, namespace=None):
+    def parse_known_args(self, *args, **kwargs):
         with german_texts():
-            return super().parse_known_args(args, namespace)
+            return super().parse_known_args(*args, **kwargs)
 
-    def parse_known_intermixed_args(self, args=None, namespace=None):
+    def parse_known_intermixed_args(self, *args, **kwargs):
         with german_texts():
-            return super().parse_known_intermixed_args(args, namespace)
+            return super().parse_known_intermixed_args(*args, **kwargs)
 
     def format_usage(self):
         with german_texts():

@@ -1,13 +1,14 @@
 import base64
+import importlib
 from types import SimpleNamespace
 
 import openai
 import pytest
 
 try:  # Das SDK baut ab Version 3 auf httpx2, davor auf httpx.
-    import httpx2 as httpx
+    httpx = importlib.import_module("httpx2")
 except ImportError:
-    import httpx
+    httpx = importlib.import_module("httpx")
 
 from k_bilder import api, cli
 
@@ -259,7 +260,7 @@ def test_html_answer_with_status_200_is_one_line(monkeypatch, capsys):
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, *args):
+        def log_message(self, format, *args):
             pass
 
     server = HTTPServer(("127.0.0.1", 0), Handler)

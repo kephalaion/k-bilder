@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any, Callable, Generator, Iterable, Iterator
 
 from .errors import ConfigError, CostLogError, os_reason
 
@@ -306,7 +306,7 @@ def _reason(exc: OSError) -> str:
 
 
 @contextmanager
-def _locked(handle, exclusive: bool) -> Iterator[None]:
+def _locked(handle, exclusive: bool) -> Generator[None, None, None]:
     if fcntl is None:  # pragma: no cover - nur unter Windows
         yield
         return

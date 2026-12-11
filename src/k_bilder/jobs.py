@@ -103,7 +103,7 @@ def run(job: Job, config: Config, warn: Callable[[str], None]) -> Result:
 
     client = api.create_client(config)
     api_format = job.api_format or job.file_format
-    params = dict(
+    params: dict[str, Any] = dict(
         model=job.model,
         prompt=job.prompt,
         size=job.size,

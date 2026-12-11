@@ -2,7 +2,8 @@ import os
 
 import pytest
 
-from k_bilder.config import Tier, config_path, load_config
+from k_bilder import config as config_module
+from k_bilder.config import Tier, _toml_position, config_path, load_config
 from k_bilder.errors import ConfigError
 
 
@@ -274,3 +275,36 @@ def test_home_that_cannot_be_determined(monkeypatch):
     monkeypatch.setattr(Path, "home", staticmethod(no_home))
     with pytest.raises(ConfigError, match="Heimatverzeichnis"):
         config_path({})
+
+
+def test_relative_xdg_config_home_counts_as_unset(monkeypatch, tmp_path):
+    # Die XDG-Spezifikation verlangt einen absoluten Pfad.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = config_path({"XDG_CONFIG_HOME": "relativ/konfig"})
+    assert path == tmp_path / ".config" / "k-bilder" / "config.toml"
+
+
+def test_too_deeply_nested_toml_is_config_error(write_config, monkeypatch):
+    path = write_config("limit_usd = 5\n")
+
+    def too_deep(text):
+        raise RecursionError
+
+    monkeypatch.setattr(config_module.tomllib, "loads", too_deep)
+    with pytest.raises(ConfigError) as excinfo:
+        load_config()
+    assert str(excinfo.value) == (
+        f"Konfiguration {path} ist kein gültiges TOML (zu tief verschachtelt)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Invalid value (at end of document)", " (am Ende der Datei)"),
+        ("Invalid value (at line 3, column 7)", " (Zeile 3, Spalte 7)"),
+        ("Etwas ganz anderes", ""),
+    ],
+)
+def test_toml_position_from_parser_text(message, expected):
+    assert _toml_position(ValueError(message)) == expected

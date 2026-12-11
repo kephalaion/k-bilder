@@ -1,6 +1,7 @@
 """Preise, Kostenlog, Monatslimit und k-bilder costs."""
 
 import csv
+import importlib
 import json
 import os
 import threading
@@ -16,9 +17,9 @@ from k_bilder.errors import CostLogError, ImageError
 from conftest import SECRET, make_image, make_response
 
 try:  # Das SDK baut ab Version 3 auf httpx2, davor auf httpx.
-    import httpx2 as httpx
+    httpx = importlib.import_module("httpx2")
 except ImportError:
-    import httpx
+    httpx = importlib.import_module("httpx")
 
 CET = timezone(timedelta(hours=1))
 DECEMBER = datetime(2026, 12, 11, 17, 50, 6, tzinfo=CET)

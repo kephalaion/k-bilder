@@ -49,7 +49,7 @@ def server(monkeypatch):
             self.end_headers()
             self.wfile.write(answer)
 
-        def log_message(self, *args):
+        def log_message(self, format, *args):
             pass
 
     httpd = HTTPServer(("127.0.0.1", 0), Handler)
