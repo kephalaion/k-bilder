@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "k-bilder"
-version = "0.1.0"
+version = "0.2.0"
 description = "Kommandozeilenwerkzeug, das Bilder über die OpenAI-Bild-API erzeugt und bearbeitet"
 readme = "README.md"
 requires-python = ">=3.10"
