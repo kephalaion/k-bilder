@@ -13,6 +13,7 @@ from typing import Sequence
 from . import __version__, api, config as config_module, costs, images, jobs
 from . import prompt as prompt_module
 from . import skill as skill_module
+from . import upgrade as upgrade_module
 from .errors import InputError, KBilderError, one_line, os_reason
 from .german_argparse import GermanArgumentParser
 
@@ -144,7 +145,109 @@ def build_parser() -> argparse.ArgumentParser:
     )
     skill_install.set_defaults(func=cmd_skill_install)
 
+    upgrade_parser = subparsers.add_parser(
+        "upgrade",
+        help="auf das neueste Release aktualisieren oder danach sehen",
+        description="Installiert das neueste Release von k-bilder mit uv und schreibt "
+        "danach den Skill neu. Mit --check nur nachsehen: Exit-Code 0 heißt aktuell, "
+        "10 Upgrade verfügbar, 1 Prüfung gescheitert.",
+    )
+    upgrade_parser.add_argument(
+        "--check",
+        action="store_true",
+        help="nur prüfen, ob ein neueres Release da ist; nichts installieren",
+    )
+    upgrade_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="mit --check: Ergebnis als ein JSON-Objekt ausgeben",
+    )
+    upgrade_parser.set_defaults(func=cmd_upgrade)
+
     return parser
+
+
+EXIT_UPGRADE_AVAILABLE = 10
+
+
+def cmd_upgrade(args: argparse.Namespace) -> int:
+    if args.check:
+        return _upgrade_check(args.json)
+    if args.json:
+        raise InputError("--json gilt nur zusammen mit --check.")
+    return _upgrade_install()
+
+
+def _upgrade_check(as_json: bool) -> int:
+    installed = upgrade_module.installed_version()
+    try:
+        result = upgrade_module.check()
+    except upgrade_module.UpgradeError as exc:
+        if as_json:
+            print(
+                json.dumps(
+                    {
+                        "installiert": installed,
+                        "neueste": None,
+                        "upgrade_verfuegbar": None,
+                        "fehler": str(exc),
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        _report(f"Die Prüfung auf ein neueres Release ist gescheitert: {exc}")
+        return EXIT_ERROR
+    if result.installed_unreadable:
+        _report(
+            f"Hinweis: Die installierte Version ist nicht lesbar ({result.installed}); "
+            "das Upgrade gilt deshalb als verfügbar."
+        )
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "installiert": result.installed,
+                    "neueste": result.latest,
+                    "upgrade_verfuegbar": result.upgrade_available,
+                },
+                ensure_ascii=False,
+            )
+        )
+    elif result.upgrade_available:
+        print(
+            one_line(
+                f"Upgrade verfügbar: k-bilder {result.installed} ist installiert, "
+                f"{result.latest} ist das neueste Release; installieren mit k-bilder upgrade."
+            )
+        )
+    else:
+        print(
+            one_line(
+                f"k-bilder {result.installed} ist aktuell (neuestes Release {result.latest})."
+            )
+        )
+    return EXIT_UPGRADE_AVAILABLE if result.upgrade_available else 0
+
+
+def _upgrade_install() -> int:
+    # Erst prüfen, ob dieses k-bilder eine uv-Tool-Installation ist; sonst
+    # entstünde eine zweite Installation neben der laufenden.
+    uv = upgrade_module.find_uv()
+    upgrade_module.ensure_uv_tool_install(uv)
+    result = upgrade_module.check()
+    if not result.upgrade_available:
+        print(
+            one_line(
+                f"k-bilder {result.installed} ist aktuell (neuestes Release {result.latest}); "
+                "nichts zu tun."
+            )
+        )
+        return 0
+    print(one_line(f"Installiere k-bilder {result.latest} (bisher {result.installed}) …"))
+    _flush(sys.stdout)
+    skill_message = upgrade_module.install(result.latest, uv)
+    print(one_line(f"k-bilder {result.latest} ist installiert. {skill_message}"))
+    return 0
 
 
 def cmd_skill_install(args: argparse.Namespace) -> int:

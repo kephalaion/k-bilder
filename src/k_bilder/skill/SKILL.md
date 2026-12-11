@@ -81,6 +81,9 @@ Weitere Optionen: `--size` (`auto`, `BREITExHÖHE` mit Kanten als Vielfache von 
 | 2 | Aufruf nicht zerlegbar (unbekannte Option, fehlender Wert) |
 | 3 | Monatslimit erreicht, kein Bild erzeugt |
 
+Meldet k-bilder einen unbekannten Unterbefehl oder eine unbekannte Option, zuerst
+`k-bilder upgrade --check` ansehen; vielleicht kennt erst ein neueres Release den Aufruf.
+
 ## Bearbeiten mit Maske
 
 Die Maske ist ein PNG so groß wie das erste `--image`, mit Alpha-Kanal. Bearbeitet werden die

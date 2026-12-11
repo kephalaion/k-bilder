@@ -8,30 +8,90 @@ Kephalaion (siehe unten).
 
 ## Installation
 
+Eine Zeile, auf Linux, WSL und macOS, ohne root und ohne Rückfrage; Repo, git und ein
+vorinstalliertes Python sind nicht nötig:
+
+```sh
+curl -LsSf https://github.com/kephalaion/k-bilder/releases/latest/download/install.sh | sh
+```
+
+Das Skript `install.sh` hängt an jedem Release; die Zeile holt es immer aus dem neuesten,
+nie aus `main`. Es
+
+1. installiert `uv`, falls es fehlt, mit dem offiziellen Installer von astral.sh. Der trägt
+   sein Verzeichnis (`~/.local/bin`) in die Shell-Profile ein; eine neue Shell findet
+   danach `uv` und `k-bilder`.
+2. ermittelt die neueste Version aus der Weiterleitung von
+   `https://github.com/kephalaion/k-bilder/releases/latest`
+   (mit `K_BILDER_VERSION=0.2.0` eine bestimmte),
+3. installiert sie mit `uv tool install --force` aus dem Quellarchiv des Tags; ein
+   passendes Python holt `uv` bei Bedarf selbst,
+4. schreibt den Skill mit dem eben installierten `k-bilder skill install`,
+5. nennt Version und Skill-Pfad und weist darauf hin, wenn das Verzeichnis der
+   uv-Werkzeuge nicht im PATH liegt (Abhilfe: `uv tool update-shell`) oder ein anderes
+   `k-bilder` im PATH zuerst gefunden wird.
+
+Ein zweiter Aufruf führt zum selben Stand. Den API-Key fasst das Skript nicht an; er kommt
+über `OPENAI_API_KEY` oder `key_command` in der Konfiguration (siehe unten).
+Natives Windows ist nicht abgedeckt.
+
 Zum Entwickeln im Repo, mit Python ab 3.10:
 
 ```sh
 make install          # legt .venv an und installiert k-bilder editierbar samt pytest
-make test             # pytest im venv; kein Test ruft die echte API
+make test             # pytest im venv; kein Test greift auf das Netz zu
 .venv/bin/k-bilder --version
 ```
 
-Als Werkzeug auf dem Pfad, mit `uv` (noch ungeprüft, `uv` fehlt auf dem
-Entwicklungsrechner):
+Die Version steht nur in `pyproject.toml`; `k-bilder --version` gibt sie aus.
+
+## Upgrade
 
 ```sh
-uv tool install git+https://github.com/kephalaion/k-bilder
-k-bilder skill install
+k-bilder upgrade
 ```
 
-Upgrade, danach den Skill neu schreiben, damit er zur Version der CLI passt:
+installiert das neueste Release mit `uv tool install --force` und schreibt danach den
+Skill aus der neuen Version (über `<bin>/k-bilder skill install`, `<bin>` aus
+`uv tool dir --bin`). Ist schon die neueste Version installiert, bleibt es bei der
+Meldung. `upgrade` ersetzt nur eine uv-Tool-Installation, wie die Installationszeile sie
+anlegt; läuft k-bilder anders (Entwicklungs-venv, pipx, anderes Python), bricht es ab,
+statt eine zweite Installation daneben zu legen. In der Entwicklung gilt dann `git pull`
+und `make install`, sonst die Installationszeile. Fehlt `uv` im PATH, nennt die Meldung
+ebenfalls die Installationszeile.
+
+Nur nachsehen, ohne Anmeldung und ohne etwas zu installieren:
 
 ```sh
-uv tool upgrade k-bilder
-k-bilder skill install
+k-bilder upgrade --check          # eine Zeile Text
+k-bilder upgrade --check --json   # {"installiert": "0.2.0", "neueste": "0.3.0", "upgrade_verfuegbar": true}
 ```
 
-Die Version steht in `pyproject.toml`; `k-bilder --version` gibt sie aus.
+| Exit-Code | Bedeutung |
+|---|---|
+| 0 | aktuell |
+| 10 | ein Upgrade ist verfügbar |
+| 1 | die Prüfung ist gescheitert; mit `--json` steht der Grund in `fehler` |
+
+Für Aufrufer gilt: Jeder Exit-Code außer 0 und 10 heißt „Prüfung gescheitert“, mit oder
+ohne JSON; das JSON ist nur bei 0 und 10 ein Ergebnis. Exit-Code 2 kommt allein von der
+Kommandozeile, etwa von einer Installation, die `upgrade` noch nicht kennt (0.1.0); sie
+gibt kein JSON aus. Ist die installierte Version nicht lesbar (`0+unbekannt`, nur beim
+Aufruf aus dem Quellbaum ohne installiertes Paket), meldet `--check` das als Hinweis und
+gilt als Upgrade verfügbar.
+
+So kann k-playbook oder ein Skript Installation und Upgrade ohne Wissen über k-bilder
+erledigen:
+
+1. Fehlt `k-bilder` im PATH: die Installationszeile.
+2. Sonst `k-bilder upgrade --check --json`:
+   - 0: nichts zu tun,
+   - 10: `k-bilder upgrade`,
+   - 2: die Installationszeile (eine Installation ohne den Unterbefehl `upgrade`),
+   - jeder andere Code: nichts installieren, das Scheitern melden.
+
+Die Basis-URL des Repos lässt sich für Tests mit `K_BILDER_RELEASE_URL` umlenken (Standard
+`https://github.com/kephalaion/k-bilder`); das gilt für `install.sh` und `upgrade` gleich.
 
 ## Skill
 
@@ -39,7 +99,8 @@ Die Version steht in `pyproject.toml`; `k-bilder --version` gibt sie aus.
 `~/.claude/skills/k-bilder/SKILL.md` und ersetzt eine vorhandene Fassung. Die letzte Zeile
 der Datei nennt die Version des Pakets (`<!-- k-bilder 0.1.0 -->`). Der Skill erklärt dem
 Assistenten die Befehle, verlangt `--json`, hält ihn beim Monatslimit an und lässt ihn
-Erfolg erst melden, wenn er das Bild angesehen hat.
+Erfolg erst melden, wenn er das Bild angesehen hat. Installationszeile und
+`k-bilder upgrade` schreiben den Skill selbst neu, damit er zur Version der CLI passt.
 
 ## Aufruf
 
@@ -137,6 +198,7 @@ Zeile auf stderr, ohne Traceback; Warnungen stehen ebenfalls auf stderr.
 | 1 | Fehler: Eingabe, Konfiguration, Key-Kette, API, Bild, Kostenlog oder ein unerwarteter Fehler |
 | 2 | der Aufruf lässt sich nicht zerlegen; davor steht die Zeile `Aufruf: …` |
 | 3 | das Monatslimit ist erreicht; es wurde kein Bild erzeugt |
+| 10 | nur `upgrade --check`: ein Upgrade ist verfügbar |
 | 130 | mit Strg+C abgebrochen |
 | 141 | die Pipe hinter stdout wurde geschlossen (etwa `k-bilder models \| head -1`) |
 
@@ -287,6 +349,27 @@ nächste Quelle wird dann nicht versucht.
 und pusht direkt auf `main`, ohne Pull Request. Der Push läuft über
 `k-playbook github run k-bilder`; der Dienst `k-bilder` muss dafür in
 `~/.config/k-playbook/github.yaml` eingetragen sein.
+
+Weil `make sichern` jeden Zwischenstand auf `main` pusht, gilt `main` nicht als
+installierbare Version; installiert wird nur ein Release. Ein Release legt
+
+```sh
+make release v=0.2.0
+```
+
+in einem Schritt an. Es bricht ab, wenn `v` kein `MAJOR.MINOR.PATCH` ist, der Branch nicht
+`main` ist, der Arbeitsbaum nicht sauber ist, `install.sh` fehlt, `origin/main` nach
+`git fetch` kein Vorfahr von `HEAD` ist oder die Tests scheitern. Dann setzt es die Version
+in `pyproject.toml`, committet „Release v0.2.0“, setzt den Tag `v0.2.0`, pusht `main` und
+den Tag und legt das GitHub-Release mit erzeugten Notizen und `install.sh` als Asset an.
+Netz- und GitHub-Befehle laufen über `k-playbook github run k-bilder`, die schreibenden mit
+`--write`. `make -n release v=0.2.0` zeigt die Befehle, ohne etwas auszuführen.
+
+Bricht der Lauf nach Commit und Tag ab (Push oder Release gescheitert), setzt derselbe
+Aufruf `make release v=0.2.0` ihn fort: Ein lokaler Tag auf `HEAD` bei dieser Version in
+`pyproject.toml` gilt als Fortsetzung, und gibt es das Release schon, wird nur `install.sh`
+neu angehängt. Ein lokaler Tag auf einem anderen Commit oder ein Tag nur auf GitHub bricht
+ab.
 
 Die Projektdoku liegt in Kephalaion, Collection `vm:k-bilder`, unter `docs/manual/`
 (englisch, je Thema ein Dokument). Die Übersicht ist `docs/index.md`; Kephalaion baut sie

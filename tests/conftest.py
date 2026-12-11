@@ -23,7 +23,14 @@ REAL_USAGE = {
 def isolated_environment(tmp_path, monkeypatch):
     """Kein Test sieht den echten Key, die echte Konfiguration, das echte Kostenlog,
     das echte Home oder eine echte .env."""
-    for name in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID"):
+    for name in (
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "OPENAI_ORG_ID",
+        "OPENAI_PROJECT_ID",
+        "K_BILDER_RELEASE_URL",
+        "K_BILDER_VERSION",
+    ):
         monkeypatch.delenv(name, raising=False)
     config_home = tmp_path / "config"
     state_home = tmp_path / "state"
