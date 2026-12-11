@@ -180,7 +180,7 @@ def test_command_without_usable_output(tmp_path, write_config):
 
 def test_missing_program(write_config):
     config = config_with_command(write_config, "gibt-es-nicht-k-bilder-test")
-    with pytest.raises(KeyNotFoundError, match="nicht gefunden"):
+    with pytest.raises(KeyNotFoundError, match="wurde nicht gefunden"):
         find_key(config)
 
 
@@ -263,3 +263,159 @@ def test_broken_key_does_not_fall_through_to_next_source(monkeypatch):
 def test_check_key_accepts_visible_ascii():
     key = "sk-proj-Ab_9-xyz.~+/=!#$%&*^`|{}"
     assert check_key(key, "dem Test") == key
+
+
+def test_command_timeout(write_config, monkeypatch):
+    from k_bilder import key as key_module
+
+    monkeypatch.setattr(key_module, "KEY_COMMAND_TIMEOUT_S", 0.2)
+    command = f'"{sys.executable}" -c "import time; time.sleep(30)"'
+    config = config_with_command(write_config, command)
+    with pytest.raises(KeyNotFoundError) as excinfo:
+        find_key(config)
+    message = str(excinfo.value)
+    assert "hat nach 0.2 s nicht geantwortet" in message
+    assert str(config.path) in message
+    assert "sleep" not in message
+
+
+def test_command_timeout_does_not_leak_partial_output(tmp_path, write_config, monkeypatch):
+    from k_bilder import key as key_module
+
+    monkeypatch.setattr(key_module, "KEY_COMMAND_TIMEOUT_S", 0.5)
+    script = tmp_path / "slow.py"
+    script.write_text(
+        f"import sys, time\nsys.stdout.write({SECRET!r})\nsys.stdout.flush()\ntime.sleep(30)\n",
+        encoding="utf-8",
+    )
+    config = config_with_command(write_config, f'"{sys.executable}" "{script}"')
+    with pytest.raises(KeyNotFoundError) as excinfo:
+        find_key(config)
+    assert "nicht geantwortet" in str(excinfo.value)
+    assert SECRET not in str(excinfo.value)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Ausführungsrecht gibt es nur unter POSIX")
+def test_command_that_cannot_be_started(tmp_path, write_config):
+    program = tmp_path / "nicht-ausfuehrbar"
+    program.write_text("kein Programm\n", encoding="utf-8")
+    program.chmod(0o644)
+    config = config_with_command(write_config, f'"{program}"')
+    with pytest.raises(KeyNotFoundError) as excinfo:
+        find_key(config)
+    message = str(excinfo.value)
+    assert "lässt sich nicht starten: keine Berechtigung" in message
+    assert str(config.path) in message
+
+
+def test_command_start_fails_with_unknown_os_error(write_config, monkeypatch):
+    import subprocess
+
+    def failing(*args, **kwargs):
+        raise OSError(9999, f"strange failure {SECRET}")
+
+    monkeypatch.setattr(subprocess, "run", failing)
+    config = config_with_command(write_config, "irgendein-programm")
+    with pytest.raises(KeyNotFoundError) as excinfo:
+        find_key(config)
+    message = str(excinfo.value)
+    assert "lässt sich nicht starten: Betriebssystemfehler 9999" in message
+    assert SECRET not in message
+    assert "strange" not in message
+
+
+@pytest.mark.parametrize("command", ['programm "offen', "programm 'offen", "programm \\"])
+def test_command_that_cannot_be_split(write_config, command):
+    write_config(f"key_command = '''{command}'''\n")
+    config = load_config()
+    with pytest.raises(KeyNotFoundError) as excinfo:
+        find_key(config)
+    message = str(excinfo.value)
+    assert "lässt sich nicht in Wörter zerlegen" in message
+    assert str(config.path) in message
+    assert "offen" not in message
+    assert "quotation" not in message
+
+
+def test_key_written_as_command_is_not_quoted(write_config):
+    # Wer den Key selbst statt eines Kommandos einträgt, liest ihn nicht in der Meldung.
+    config = config_with_command(write_config, SECRET)
+    with pytest.raises(KeyNotFoundError) as excinfo:
+        find_key(config)
+    assert "wurde nicht gefunden" in str(excinfo.value)
+    assert SECRET not in str(excinfo.value)
+
+
+def test_command_with_nul_byte(write_config):
+    write_config('key_command = "programm a\\u0000b"\n')
+    with pytest.raises(KeyNotFoundError, match="lässt sich nicht starten"):
+        find_key(load_config())
+
+
+def test_blank_command_counts_as_unset(write_config):
+    write_config('key_command = "   "\n')
+    with pytest.raises(KeyNotFoundError, match="nicht gesetzt"):
+        find_key(load_config())
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or getattr(__import__("os"), "geteuid", lambda: 1)() == 0,
+    reason="braucht POSIX-Rechte und einen Nutzer, der nicht root ist",
+)
+def test_unreadable_dotenv_is_reported_not_skipped(tmp_path, write_config):
+    dotenv = Path(".env")
+    dotenv.write_text(f"OPENAI_API_KEY={SECRET}\n", encoding="utf-8")
+    dotenv.chmod(0o000)
+    # Die nächste Quelle hätte einen Key; sie darf nicht still gewinnen.
+    config = config_with_command(write_config, command_printing(tmp_path, "sk-anderer\n"))
+    try:
+        with pytest.raises(KeyNotFoundError) as excinfo:
+            find_key(config)
+    finally:
+        dotenv.chmod(0o644)
+    message = str(excinfo.value)
+    assert str(Path.cwd() / ".env") in message
+    assert "ist nicht lesbar: keine Berechtigung" in message
+    assert "\n" not in message
+
+
+def test_dotenv_that_is_a_directory_counts_as_missing(monkeypatch):
+    Path(".env").mkdir()
+    with pytest.raises(KeyNotFoundError, match="Kein API-Key gefunden"):
+        find_key(load_config())
+
+
+def test_missing_working_directory_skips_dotenv(tmp_path, monkeypatch, write_config):
+    gone = tmp_path / "weg"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    with pytest.raises(KeyNotFoundError) as excinfo:
+        find_key(load_config())
+    assert "das Verzeichnis gibt es nicht mehr" in str(excinfo.value)
+
+    config = config_with_command(write_config, command_printing(tmp_path, SECRET))
+    monkeypatch.chdir(tmp_path)
+    assert find_key(config) == SECRET
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be"])
+def test_dotenv_in_utf16_with_bom(encoding):
+    text = f"OPENAI_API_KEY={SECRET}\r\n"
+    bom = {"utf-16-le": b"\xff\xfe", "utf-16-be": b"\xfe\xff"}.get(encoding, b"")
+    Path(".env").write_bytes(bom + text.encode(encoding))
+    assert find_key(load_config()) == SECRET
+
+
+def test_dotenv_with_invalid_bytes_is_rejected_without_leak():
+    Path(".env").write_bytes(b"OPENAI_API_KEY=sk-fake\xff\xfeGEHEIM\n")
+    with pytest.raises(KeyNotFoundError) as excinfo:
+        find_key(load_config())
+    assert "unbrauchbar" in str(excinfo.value)
+    assert "GEHEIM" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize("value", [f'"{SECRET}"', f"'{SECRET}'", f' "{SECRET}" \r'])
+def test_environment_variable_with_quotes(monkeypatch, value):
+    monkeypatch.setenv("OPENAI_API_KEY", value)
+    assert find_key(load_config()) == SECRET

@@ -5,14 +5,16 @@ Vorrang: Flag vor Umgebungsvariable vor Datei vor eingebautem Standard.
 
 from __future__ import annotations
 
+import math
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
-from .errors import ConfigError
+from .errors import ConfigError, os_reason
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -54,7 +56,16 @@ def config_path(env: Mapping[str, str] | None = None) -> Path:
     xdg = env.get("XDG_CONFIG_HOME", "")
     # Die XDG-Spezifikation verlangt einen absoluten Pfad; ein relativer Wert
     # gilt als nicht gesetzt.
-    base = Path(xdg) if xdg and Path(xdg).is_absolute() else Path.home() / ".config"
+    if xdg and Path(xdg).is_absolute():
+        base = Path(xdg)
+    else:
+        try:
+            base = Path.home() / ".config"
+        except RuntimeError:
+            raise ConfigError(
+                "Das Heimatverzeichnis lässt sich nicht bestimmen; "
+                "setze HOME oder XDG_CONFIG_HOME."
+            ) from None
     return base / "k-bilder" / "config.toml"
 
 
@@ -121,8 +132,8 @@ def _check_base_url(value: str, source: str) -> None:
     tragen, und ein Wert mit Steuerzeichen bräche die einzeilige Meldung.
     """
     reason = None
-    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
-        reason = "sie enthält Steuerzeichen"
+    if any(not char.isprintable() or char.isspace() for char in value):
+        reason = "sie enthält Leerraum oder Steuerzeichen"
     else:
         try:
             parts = urlsplit(value)
@@ -144,11 +155,36 @@ def _read_file(path: Path) -> dict[str, Any]:
     except FileNotFoundError:
         return {}
     except OSError as exc:
-        raise ConfigError(f"Konfiguration {path} ist nicht lesbar: {exc.strerror}") from exc
+        raise ConfigError(f"Konfiguration {path} ist nicht lesbar: {os_reason(exc)}") from exc
     try:
-        return tomllib.loads(raw.decode("utf-8"))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
-        raise ConfigError(f"Konfiguration {path} ist kein gültiges TOML: {exc}") from exc
+        # utf-8-sig: Ein BOM am Dateianfang (Windows-Editoren) ist kein TOML.
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ConfigError(f"Konfiguration {path} ist nicht in UTF-8 kodiert") from None
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        # Der Text des Parsers ist englisch; die Meldung nennt nur die Stelle.
+        raise ConfigError(
+            f"Konfiguration {path} ist kein gültiges TOML{_toml_position(exc)}"
+        ) from None
+    except RecursionError:
+        raise ConfigError(
+            f"Konfiguration {path} ist kein gültiges TOML (zu tief verschachtelt)"
+        ) from None
+
+
+def _toml_position(exc: Exception) -> str:
+    """Fehlerstelle als ` (Zeile x, Spalte y)`, soweit der Parser sie nennt."""
+    line, column = getattr(exc, "lineno", None), getattr(exc, "colno", None)
+    if not (isinstance(line, int) and isinstance(column, int)):
+        match = re.search(r"at line (\d+), column (\d+)", str(exc))
+        if match is None:
+            if "at end of document" in str(exc):
+                return " (am Ende der Datei)"
+            return ""
+        line, column = int(match.group(1)), int(match.group(2))
+    return f" (Zeile {line}, Spalte {column})"
 
 
 def _optional_str(data: Mapping[str, Any], key: str, path: Path) -> str | None:
@@ -173,6 +209,9 @@ def _limit(data: Mapping[str, Any], path: Path) -> float:
             f"Falscher Typ in {path}: limit_usd muss eine Zahl sein, "
             f"ist aber {_type_name(value)}"
         )
+    if not math.isfinite(value):
+        # TOML kennt inf und nan; als Limit taugt keines von beiden.
+        raise ConfigError(f"Falscher Wert in {path}: limit_usd muss eine endliche Zahl sein")
     if value < 0:
         raise ConfigError(f"Falscher Wert in {path}: limit_usd darf nicht negativ sein")
     return float(value)
@@ -199,10 +238,14 @@ def _tiers(data: Mapping[str, Any], path: Path) -> dict[str, Tier]:
                 + ", ".join(f"tiers.{name}.{key}" for key in unknown)
             )
         for key, value in values.items():
-            if not isinstance(value, str) or not value.strip():
+            if not isinstance(value, str):
                 raise ConfigError(
-                    f"Falscher Typ in {path}: tiers.{name}.{key} muss eine nicht leere "
+                    f"Falscher Typ in {path}: tiers.{name}.{key} muss eine "
                     f"Zeichenkette sein, ist aber {_type_name(value)}"
+                )
+            if not value.strip():
+                raise ConfigError(
+                    f"Falscher Wert in {path}: tiers.{name}.{key} darf nicht leer sein"
                 )
         merged.setdefault(name, {}).update({k: v.strip() for k, v in values.items()})
     result = {}

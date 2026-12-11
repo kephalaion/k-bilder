@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from k_bilder.config import Tier, config_path, load_config
@@ -172,3 +174,103 @@ def test_invalid_base_url_in_file_names_the_file(write_config):
     with pytest.raises(ConfigError) as excinfo:
         load_config(env=_env({}))
     assert f"base_url in {path}" in str(excinfo.value)
+
+
+def test_invalid_toml_names_position_in_german(write_config):
+    path = write_config('limit_usd = 5\nbase_url = "offen\n')
+    with pytest.raises(ConfigError) as excinfo:
+        load_config()
+    message = str(excinfo.value)
+    assert message.startswith(f"Konfiguration {path} ist kein gültiges TOML (Zeile 2, Spalte ")
+    assert "offen" not in message
+    assert "\n" not in message
+
+
+def test_file_that_is_not_utf8(write_config):
+    path = write_config("")
+    path.write_bytes(b'base_url = "\xff\xfe"\n')
+    with pytest.raises(ConfigError, match="nicht in UTF-8 kodiert"):
+        load_config()
+
+
+def test_file_with_bom_is_read(write_config):
+    path = write_config("")
+    path.write_bytes(b"\xef\xbb\xbflimit_usd = 5\n")
+    assert load_config().limit_usd == 5.0
+
+
+def test_path_that_is_a_directory(write_config):
+    path = write_config("")
+    path.unlink()
+    path.mkdir()
+    with pytest.raises(ConfigError) as excinfo:
+        load_config()
+    assert str(excinfo.value) == f"Konfiguration {path} ist nicht lesbar: ist ein Verzeichnis"
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="braucht POSIX-Rechte und einen Nutzer, der nicht root ist",
+)
+def test_unreadable_file(write_config):
+    path = write_config("limit_usd = 5\n")
+    path.chmod(0o000)
+    try:
+        with pytest.raises(ConfigError) as excinfo:
+            load_config()
+    finally:
+        path.chmod(0o644)
+    assert str(excinfo.value) == f"Konfiguration {path} ist nicht lesbar: keine Berechtigung"
+
+
+@pytest.mark.parametrize("value", ["inf", "-inf", "nan"])
+def test_limit_must_be_finite(write_config, value):
+    write_config(f"limit_usd = {value}\n")
+    with pytest.raises(ConfigError, match="limit_usd muss eine endliche Zahl sein"):
+        load_config()
+
+
+@pytest.mark.parametrize("value", ['""', '"   "'])
+def test_empty_tier_value_is_named(write_config, value):
+    write_config(f"[tiers.hoch]\nmodel = {value}\n")
+    with pytest.raises(ConfigError, match="tiers.hoch.model darf nicht leer sein"):
+        load_config()
+
+
+@pytest.mark.parametrize(
+    "text, key",
+    [
+        ("tiers = [1, 2]\n", "tiers"),
+        ("[[tiers.hoch]]\nmodel = \"x\"\n", "tiers.hoch"),
+        ("limit_usd = 2026-12-11\n", "limit_usd"),
+        ("[key_command]\nx = 1\n", "key_command"),
+    ],
+)
+def test_more_wrong_types_name_the_key(write_config, text, key):
+    write_config(text)
+    with pytest.raises(ConfigError) as excinfo:
+        load_config()
+    assert "Falscher Typ" in str(excinfo.value)
+    assert f" {key} " in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["http://a b.example/v1", "http://a b.example/v1", "http://a b.example/v1"],
+)
+def test_base_url_with_whitespace_inside_is_rejected(value):
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(overrides={"base_url": value})
+    assert "Leerraum oder Steuerzeichen" in str(excinfo.value)
+    assert "example" not in str(excinfo.value)
+
+
+def test_home_that_cannot_be_determined(monkeypatch):
+    from pathlib import Path
+
+    def no_home():
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", staticmethod(no_home))
+    with pytest.raises(ConfigError, match="Heimatverzeichnis"):
+        config_path({})

@@ -128,6 +128,16 @@ class GermanArgumentParser(argparse.ArgumentParser):
         with german_texts():
             return super().add_subparsers(**kwargs)
 
+    def parse_args(self, args=None, namespace=None):
+        # Eigens umhüllt: Die Meldung zu unbekannten Argumenten entsteht hier,
+        # nicht in parse_known_args.
+        with german_texts():
+            return super().parse_args(args, namespace)
+
+    def parse_intermixed_args(self, args=None, namespace=None):
+        with german_texts():
+            return super().parse_intermixed_args(args, namespace)
+
     def parse_known_args(self, args=None, namespace=None):
         with german_texts():
             return super().parse_known_args(args, namespace)

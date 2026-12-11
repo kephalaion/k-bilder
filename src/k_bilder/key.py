@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Mapping
 
 from .config import Config
-from .errors import KeyNotFoundError
+from .errors import KeyNotFoundError, os_reason
 
 ENV_KEY = "OPENAI_API_KEY"
 KEY_COMMAND_TIMEOUT_S = 30
@@ -40,16 +40,28 @@ def find_key(
 ) -> str:
     """Liefert den Key aus der ersten Quelle, die einen hat."""
     env = os.environ if env is None else env
-    cwd = Path.cwd() if cwd is None else cwd
 
-    key = env.get(ENV_KEY, "").replace(_BOM, "").strip()
+    # Anführungszeichen um den ganzen Wert gehören nie zum Key; sie bleiben
+    # stehen, wenn die Variable aus einer Datei ohne Shell gesetzt wurde
+    # (etwa ein env-file von Docker).
+    key = _unquote(env.get(ENV_KEY, "").replace(_BOM, "").strip())
     if key:
         return check_key(key, f"der Umgebungsvariable {ENV_KEY}")
 
-    dotenv = cwd / ".env"
-    key = _from_dotenv(dotenv)
-    if key:
-        return check_key(key, str(dotenv))
+    if cwd is None:
+        try:
+            cwd = Path.cwd()
+        except OSError:
+            # Das Arbeitsverzeichnis gibt es nicht mehr (gelöscht, während die
+            # Shell darin stand): dann gibt es dort auch keine .env.
+            cwd = None
+    if cwd is None:
+        dotenv = ".env im Arbeitsverzeichnis (das Verzeichnis gibt es nicht mehr)"
+    else:
+        dotenv = cwd / ".env"
+        key = _from_dotenv(dotenv)
+        if key:
+            return check_key(key, str(dotenv))
 
     if config.key_command:
         key = _from_command(config.key_command, config.path)
@@ -88,22 +100,40 @@ def check_key(key: str, source: str) -> str:
 
 def _from_dotenv(path: Path) -> str | None:
     try:
-        # Ein BOM am Dateianfang (Windows-Editoren) entfernt _lines.
-        text = path.read_text(encoding="utf-8", errors="replace")
+        raw = path.read_bytes()
     except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
         return None
     except OSError as exc:
-        raise KeyNotFoundError(f"{path} ist nicht lesbar: {exc.strerror}") from exc
-    return _assignment(text)
+        # Eine .env, die da ist, aber nicht gelesen werden kann, wird gemeldet
+        # statt übergangen: Sonst gewönne still die nächste Quelle.
+        raise KeyNotFoundError(f"{path} ist nicht lesbar: {os_reason(exc)}") from None
+    return _assignment(_decode(raw))
+
+
+def _decode(raw: bytes) -> str:
+    """Text einer .env oder der Ausgabe von key_command.
+
+    UTF-8; mit dem BOM von UTF-16 davor UTF-16 (so schreibt die Umleitung `>`
+    der Windows PowerShell). Das BOM von UTF-8 entfernt _lines. Ungültige
+    Bytes werden ersetzt und scheitern dann an check_key, ohne zitiert zu werden.
+    """
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
+    return raw.decode("utf-8", errors="replace")
 
 
 def _from_command(command: str, config_path: Path) -> str | None:
     try:
         argv = shlex.split(command)
-    except ValueError as exc:
+    except ValueError:
+        # shlex scheitert nur an offenen Anführungszeichen oder einem
+        # Rückstrich am Ende. Das Kommando selbst wird nicht zitiert: Es kann
+        # Zugangsdaten tragen.
         raise KeyNotFoundError(
-            f"key_command in {config_path} lässt sich nicht zerlegen: {exc}"
-        ) from exc
+            f"key_command in {config_path} lässt sich nicht in Wörter zerlegen: "
+            "Ein Anführungszeichen ist nicht geschlossen oder das Kommando "
+            "endet mit einem Rückstrich."
+        ) from None
     if not argv:
         return None
     try:
@@ -117,23 +147,28 @@ def _from_command(command: str, config_path: Path) -> str | None:
             timeout=KEY_COMMAND_TIMEOUT_S,
             check=False,
         )
-    except FileNotFoundError as exc:
+    except FileNotFoundError:
+        # Das Programm wird nicht beim Namen genannt: Wer statt eines Kommandos
+        # versehentlich den Key selbst einträgt, läse ihn sonst in der Meldung.
         raise KeyNotFoundError(
-            f"key_command in {config_path}: Programm '{argv[0]}' nicht gefunden"
-        ) from exc
-    except subprocess.TimeoutExpired as exc:
+            f"key_command in {config_path}: Das Programm (das erste Wort des "
+            "Kommandos) wurde nicht gefunden."
+        ) from None
+    except subprocess.TimeoutExpired:
         raise KeyNotFoundError(
             f"key_command in {config_path} hat nach {KEY_COMMAND_TIMEOUT_S} s nicht geantwortet"
         ) from None
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
+        # ValueError: ein Wort mit Nullbyte. Auch hier nur die Fehlerart.
+        reason = os_reason(exc) if isinstance(exc, OSError) else "ungültiges Zeichen im Kommando"
         raise KeyNotFoundError(
-            f"key_command in {config_path} lässt sich nicht starten: {exc.strerror}"
-        ) from exc
+            f"key_command in {config_path} lässt sich nicht starten: {reason}"
+        ) from None
     if result.returncode != 0:
         raise KeyNotFoundError(
             f"key_command in {config_path} endete mit Exit-Code {result.returncode}"
         )
-    return parse_command_output(result.stdout.decode("utf-8", errors="replace"))
+    return parse_command_output(_decode(result.stdout))
 
 
 def parse_command_output(output: str) -> str | None:

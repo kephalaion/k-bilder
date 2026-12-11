@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
+from decimal import Decimal
+from pathlib import Path
 from typing import Sequence
 
-from . import __version__, api, config as config_module
-from .errors import KBilderError, one_line, os_reason
+from . import __version__, api, config as config_module, costs, images, jobs
+from . import prompt as prompt_module
+from . import skill as skill_module
+from .errors import InputError, KBilderError, one_line, os_reason
 from .german_argparse import GermanArgumentParser
 
 EXIT_ERROR = 1
@@ -55,7 +60,515 @@ def build_parser() -> argparse.ArgumentParser:
     )
     models.set_defaults(func=cmd_models)
 
+    gen = subparsers.add_parser(
+        "gen",
+        parents=[common],
+        help="Bild aus einem Prompt erzeugen",
+        description="Erzeugt ein oder mehrere Bilder aus einem Prompt und schreibt sie "
+        "an den Ausgabepfad.",
+    )
+    _add_job_options(gen)
+    _add_picture_options(gen)
+    gen.set_defaults(func=cmd_gen)
+
+    edit = subparsers.add_parser(
+        "edit",
+        parents=[common],
+        help="Bild aus Referenzbildern bearbeiten",
+        description="Bearbeitet ein oder mehrere Referenzbilder nach einem Prompt, "
+        "auf Wunsch mit einer Maske, und schreibt das Ergebnis an den Ausgabepfad.",
+    )
+    edit.add_argument(
+        "--image",
+        dest="images",
+        action="append",
+        required=True,
+        metavar="REF",
+        help=f"Referenzbild (PNG, JPEG oder WebP); mehrfach, höchstens "
+        f"{images.MAX_REFERENCES}; das erste ist das Bild, das bearbeitet wird",
+    )
+    edit.add_argument(
+        "--mask",
+        metavar="MASKE",
+        help="Maske: so groß wie das erste Bild, mit Alpha-Kanal; bearbeitet "
+        "werden die durchsichtigen Stellen",
+    )
+    _add_job_options(edit)
+    _add_picture_options(edit)
+    edit.set_defaults(func=cmd_edit)
+
+    sticker = subparsers.add_parser(
+        "sticker",
+        parents=[common],
+        help="Sticker erzeugen (512x512 WebP, durchsichtig)",
+        description="Erzeugt ein quadratisches Bild mit durchsichtigem Hintergrund, "
+        "verkleinert es auf 512x512 px und speichert es als WebP mit Alpha-Kanal, "
+        "wie Telegram es für statische Sticker verlangt.",
+    )
+    _add_job_options(sticker)
+    sticker.set_defaults(func=cmd_sticker)
+
+    costs_parser = subparsers.add_parser(
+        "costs",
+        help="Kosten aus dem Kostenlog zeigen",
+        description="Zeigt die Summe des laufenden Monats gegen das Limit und darunter "
+        "die Summen je Monat und je Modell; mit --monat die Aufrufe eines Monats.",
+    )
+    costs_parser.add_argument(
+        "--monat",
+        type=_month,
+        metavar="JJJJ-MM",
+        help="die einzelnen Aufrufe dieses Monats zeigen",
+    )
+    costs_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Ergebnis als ein JSON-Objekt ausgeben",
+    )
+    costs_parser.set_defaults(func=cmd_costs)
+
+    skill_parser = subparsers.add_parser(
+        "skill",
+        help="den mitgelieferten Skill für Claude Code installieren",
+        description="Verwaltet den Skill, der Assistenten Aufruf und Prompt-Regeln von "
+        "k-bilder erklärt.",
+    )
+    skill_parser._positionals.title = "Aktionen"
+    skill_actions = skill_parser.add_subparsers(dest="skill_action", metavar="AKTION")
+    skill_actions.required = True
+    skill_install = skill_actions.add_parser(
+        "install",
+        help="Skill nach ~/.claude/skills/k-bilder/ schreiben",
+        description="Schreibt den Skill in der Version dieses Pakets nach "
+        "~/.claude/skills/k-bilder/SKILL.md und ersetzt eine vorhandene Fassung.",
+    )
+    skill_install.set_defaults(func=cmd_skill_install)
+
     return parser
+
+
+def cmd_skill_install(args: argparse.Namespace) -> int:
+    target = skill_module.install()
+    print(one_line(f"Skill installiert: {target} (k-bilder {__version__})"))
+    return 0
+
+
+def _month(text: str) -> str:
+    try:
+        return costs.check_month(text.strip())
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"erwartet einen Monat als JJJJ-MM, etwa 2026-12, nicht {text!r}"
+        ) from None
+
+
+def _add_job_options(parser: argparse.ArgumentParser) -> None:
+    """Optionen, die jeder Bildbefehl kennt."""
+    parser.add_argument(
+        "-o",
+        "--output",
+        required=True,
+        metavar="PFAD",
+        help="Ausgabedatei; fehlende Verzeichnisse werden angelegt",
+    )
+    prompt = parser.add_mutually_exclusive_group(required=True)
+    prompt.add_argument("--prompt", metavar="TEXT", help="der Prompt")
+    prompt.add_argument(
+        "--prompt-file",
+        metavar="DATEI",
+        help="Datei mit dem Prompt (UTF-8); - liest von stdin",
+    )
+    parser.add_argument(
+        "--stufe",
+        dest="tier",
+        metavar="STUFE",
+        help="Stufe aus der Konfiguration, wählt Modell und Qualität "
+        "(eingebaut: hoch, guenstig; Standard: default_tier)",
+    )
+    parser.add_argument("--model", metavar="M", help="Modell; überschreibt das der Stufe")
+    parser.add_argument(
+        "--quality",
+        choices=jobs.QUALITIES,
+        metavar="Q",
+        help=f"Qualität ({', '.join(jobs.QUALITIES)}); überschreibt die der Stufe",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="vorhandene Ausgabedateien überschreiben",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Ergebnis als ein JSON-Objekt ausgeben",
+    )
+
+
+def _add_picture_options(parser: argparse.ArgumentParser) -> None:
+    """Optionen für Größe, Format und Anzahl (gen und edit)."""
+    parser.add_argument(
+        "--size",
+        default="auto",
+        metavar="GRÖSSE",
+        help="auto, BREITExHÖHE (Kanten Vielfache von 16) oder die Kürzel "
+        "2K (2048x2048) und 4K (3840x2160); Standard: auto",
+    )
+    parser.add_argument(
+        "--format",
+        dest="file_format",
+        choices=images.FORMATS,
+        help="Bildformat; Standard: aus der Endung von -o, sonst webp",
+    )
+    parser.add_argument(
+        "--compression",
+        type=_int_range(0, 100),
+        metavar="0-100",
+        help=f"Kompression für webp und jpeg; Standard: {images.DEFAULT_COMPRESSION}",
+    )
+    parser.add_argument(
+        "-n",
+        dest="count",
+        type=_int_range(1, jobs.MAX_VARIANTS),
+        default=1,
+        metavar="ANZAHL",
+        help=f"Anzahl der Varianten (1 bis {jobs.MAX_VARIANTS}); "
+        "ab 2 bekommt jede Datei einen Zähler vor der Endung",
+    )
+    parser.add_argument(
+        "--transparent",
+        action="store_true",
+        help="durchsichtiger Hintergrund (nur webp und png); ein Bild ohne "
+        "durchsichtige Pixel gilt als Fehler",
+    )
+
+
+def _int_range(low: int, high: int):
+    def parse(text: str) -> int:
+        try:
+            value = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"keine ganze Zahl: {text!r}") from None
+        if not low <= value <= high:
+            raise argparse.ArgumentTypeError(
+                f"muss zwischen {low} und {high} liegen, ist aber {value}"
+            )
+        return value
+
+    return parse
+
+
+def cmd_gen(args: argparse.Namespace) -> int:
+    config = config_module.load_config(overrides={"base_url": args.base_url})
+    common = _job_inputs(args, config)
+    job = jobs.Job(command="gen", **common, **_picture_inputs(args, common["output"]))
+    return _finish(jobs.run(job, config, warn=_warn), args.json)
+
+
+def cmd_edit(args: argparse.Namespace) -> int:
+    config = config_module.load_config(overrides={"base_url": args.base_url})
+    common = _job_inputs(args, config)
+    picture = _picture_inputs(args, common["output"])
+    if len(args.images) > images.MAX_REFERENCES:
+        raise InputError(
+            f"Zu viele Referenzbilder: {len(args.images)}, erlaubt sind höchstens "
+            f"{images.MAX_REFERENCES}."
+        )
+    references = tuple(images.read_reference(path, "Das Referenzbild") for path in args.images)
+    mask = None
+    if args.mask is not None:
+        mask = images.read_reference(args.mask, "Die Maske")
+        images.check_mask(mask, references[0])
+    job = jobs.Job(command="edit", **common, **picture, references=references, mask=mask)
+    return _finish(jobs.run(job, config, warn=_warn), args.json)
+
+
+def cmd_sticker(args: argparse.Namespace) -> int:
+    config = config_module.load_config(overrides={"base_url": args.base_url})
+    common = _job_inputs(args, config)
+    if common["output"].suffix.lower() != ".webp":
+        raise InputError(
+            f"Ein Sticker wird als WebP gespeichert; der Ausgabepfad {common['output']} "
+            "muss auf .webp enden."
+        )
+    job = jobs.Job(
+        command="sticker",
+        **common,
+        size=jobs.STICKER_REQUEST_SIZE,
+        file_format="webp",
+        # Die API liefert verlustfrei; verkleinert und als WebP gespeichert wird lokal.
+        api_format="png",
+        transparent=True,
+        sticker=True,
+    )
+    return _finish(jobs.run(job, config, warn=_warn), args.json)
+
+
+def _finish(result: jobs.Result, as_json: bool) -> int:
+    _print_result(result, as_json)
+    # Die Bilder sind geschrieben, aber ihre Kosten fehlen im Log; die Warnung
+    # dazu steht schon auf stderr.
+    return EXIT_ERROR if result.log_failed else 0
+
+
+def _job_inputs(args: argparse.Namespace, config) -> dict:
+    """Die Eingaben jedes Bildbefehls, geprüft, ohne die API zu fragen."""
+    model, quality = jobs.resolve_model(config, args.tier, args.model, args.quality)
+    return {
+        "output": _output_path(args.output),
+        "prompt": prompt_module.read_prompt(args.prompt, args.prompt_file),
+        "model": model,
+        "quality": quality,
+        "force": args.force,
+    }
+
+
+def _picture_inputs(args: argparse.Namespace, output: Path) -> dict:
+    """Größe, Format, Kompression, Anzahl und Transparenz von gen und edit, geprüft."""
+    file_format = images.resolve_format(output, args.file_format)
+    if args.compression is not None and file_format not in images.COMPRESSIBLE:
+        raise InputError(
+            f"--compression gilt nur für webp und jpeg, nicht für {file_format}."
+        )
+    if args.transparent and file_format not in images.TRANSPARENT_FORMATS:
+        raise InputError(
+            f"--transparent geht nur mit webp oder png, nicht mit {file_format}."
+        )
+    compression = None
+    if file_format in images.COMPRESSIBLE:
+        compression = (
+            images.DEFAULT_COMPRESSION if args.compression is None else args.compression
+        )
+    return {
+        "size": images.parse_size(args.size),
+        "file_format": file_format,
+        "compression": compression,
+        "count": args.count,
+        "transparent": args.transparent,
+    }
+
+
+def _output_path(text: str) -> Path:
+    """Der Ausgabepfad, absolut, soweit das Arbeitsverzeichnis bestimmbar ist."""
+    if not text.strip():
+        raise InputError("Der Ausgabepfad (-o) ist leer.")
+    if text.endswith(("/", os.sep)):
+        raise InputError(f"Der Ausgabepfad {text} nennt ein Verzeichnis, keine Datei.")
+    path = Path(text)
+    try:
+        return path.absolute()
+    except OSError:  # Das Arbeitsverzeichnis gibt es nicht mehr.
+        return path
+
+
+def _print_result(result: jobs.Result, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(_result_dict(result), ensure_ascii=False))
+        return
+    for path in result.files:
+        print(one_line(str(path)))
+    if result.note == costs.NOTE_UNKNOWN:
+        cost_text = "Kosten unbekannt (mit 0 USD geloggt)"
+    else:
+        cost_text = f"Kosten {result.usd:.4f} USD"
+        if result.note:
+            cost_text += f" ({result.note})"
+    print(
+        one_line(
+            f"Modell {result.model}, Größe {result.size}, Qualität {result.quality}, "
+            f"Tokens {_tokens_text(result.tokens)}, {cost_text}, "
+            f"Monat {result.month}: {result.month_total:.4f} von {result.limit:.2f} USD"
+        )
+    )
+
+
+def _tokens_text(tokens: costs.Tokens | None) -> str:
+    if tokens is None:
+        return "unbekannt"
+    if tokens.text_input is None:
+        return f"Input {tokens.image_input} (ohne Aufteilung), Output {tokens.output}"
+    return (
+        f"Text-Input {tokens.text_input}, Bild-Input {tokens.image_input}, "
+        f"Output {tokens.output}"
+    )
+
+
+def _tokens_dict(tokens: costs.Tokens | None) -> dict | None:
+    if tokens is None:
+        return None
+    return {
+        "text_input": tokens.text_input,
+        "bild_input": tokens.image_input,
+        "output": tokens.output,
+    }
+
+
+def _result_dict(result: jobs.Result) -> dict:
+    return {
+        "dateien": [str(path) for path in result.files],
+        "modell": result.model,
+        "groesse": result.size,
+        "qualitaet": result.quality,
+        "format": result.file_format,
+        "tokens": _tokens_dict(result.tokens),
+        "kosten_usd": float(result.usd),
+        "kostenvermerk": result.note,
+        "monat": result.month,
+        "monatssumme_usd": float(result.month_total),
+        "limit_usd": float(result.limit),
+        "kostenlog_geschrieben": not result.log_failed,
+    }
+
+
+def _warn(message: str) -> None:
+    _report(f"Warnung: {message}")
+
+
+def cmd_costs(args: argparse.Namespace) -> int:
+    config = config_module.load_config()
+    log = costs.CostLog(costs.log_path())
+    entries = log.entries()
+    month = costs.month_of(costs.now())
+    limit = Decimal(str(config.limit_usd))
+    current = costs.month_summary(entries, month)
+    shown = [e for e in entries if e.month == args.monat] if args.monat else None
+
+    if args.json:
+        report = {
+            "kostenlog": str(log.path),
+            "monat": month,
+            "monatssumme_usd": float(current.usd),
+            "limit_usd": float(limit),
+            "limit_erreicht": current.usd >= limit,
+            "aufrufe_unbekannt": current.unknown,
+            "aufrufe_geschaetzt": current.estimated,
+            "je_monat": [_summary_dict(s, "monat") for s in costs.summarize(entries, _by_month)],
+            "je_modell": [_summary_dict(s, "modell") for s in costs.summarize(entries, _by_model)],
+        }
+        if shown is not None:
+            report["aufrufe"] = {"monat": args.monat, "liste": [_entry_dict(e) for e in shown]}
+        print(json.dumps(report, ensure_ascii=False))
+        return 0
+
+    line = f"Monat {month}: {current.usd:.4f} von {limit:.2f} USD"
+    if current.usd >= limit:
+        line += " (Limit erreicht, es werden keine Bilder erzeugt)"
+    else:
+        line += f" (noch frei: {limit - current.usd:.4f} USD)"
+    print(line)
+    if current.unknown or current.estimated:
+        print(f"  {_uncertain_text(current)}")
+    print(one_line(f"Kostenlog: {log.path}"))
+    if not entries:
+        print("Noch keine Aufrufe im Kostenlog.")
+        return 0
+    if shown is not None:
+        _print_calls(args.monat, shown)
+        return 0
+    print()
+    print("Je Monat:")
+    for summary in costs.summarize(entries, _by_month):
+        _print_summary(summary)
+    print()
+    print("Je Modell:")
+    for summary in costs.summarize(entries, _by_model):
+        _print_summary(summary)
+    return 0
+
+
+def _by_month(entry: costs.Entry) -> str:
+    return entry.month
+
+
+def _by_model(entry: costs.Entry) -> str:
+    return entry.model
+
+
+def _calls(count: int) -> str:
+    return f"{count} Aufruf" if count == 1 else f"{count} Aufrufe"
+
+
+def _uncertain_text(summary: costs.Summary) -> str:
+    """Hinweis, dass die Summe Aufrufe ohne sichere Kosten enthält."""
+    parts = []
+    if summary.unknown:
+        parts.append(
+            f"{_calls(summary.unknown)} mit unbekannten Kosten (ohne usage, mit 0 USD gezählt)"
+        )
+    if summary.estimated:
+        parts.append(f"{_calls(summary.estimated)} mit geschätzten Kosten")
+    text = "Darin " + " und ".join(parts) + "."
+    if summary.unknown:
+        text += " Die Summe kann zu niedrig sein."
+    return text
+
+
+def _print_columns(*fields: object) -> None:
+    """Eine eingerückte Zeile; jedes Feld bleibt einzeilig, die Abstände bleiben."""
+    print("  " + "  ".join(one_line(str(field)) for field in fields))
+
+
+def _print_summary(summary: costs.Summary) -> None:
+    fields = [summary.key, f"{summary.usd:.4f} USD", _calls(summary.calls)]
+    extra = []
+    if summary.unknown:
+        extra.append(f"{summary.unknown} unbekannt")
+    if summary.estimated:
+        extra.append(f"{summary.estimated} geschätzt")
+    if extra:
+        fields.append(f"(davon {', '.join(extra)})")
+    _print_columns(*fields)
+
+
+def _print_calls(month: str, entries: list[costs.Entry]) -> None:
+    print()
+    if not entries:
+        print(f"Keine Aufrufe im Monat {month}.")
+        return
+    summary = costs.month_summary(entries, month)
+    print(f"Aufrufe im Monat {month}: {_calls(summary.calls)}, {summary.usd:.4f} USD")
+    if summary.unknown or summary.estimated:
+        print(f"  {_uncertain_text(summary)}")
+    for entry in entries:
+        if entry.note == costs.NOTE_UNKNOWN:
+            cost_text = "Kosten unbekannt"
+        else:
+            cost_text = f"{entry.usd:.4f} USD" + (f" ({entry.note})" if entry.note else "")
+        _print_columns(
+            entry.timestamp,
+            entry.command,
+            entry.model,
+            entry.size,
+            entry.quality,
+            f"{entry.count} Bild" if entry.count == 1 else f"{entry.count} Bilder",
+            cost_text,
+            entry.output,
+        )
+
+
+def _summary_dict(summary: costs.Summary, key: str) -> dict:
+    return {
+        key: summary.key,
+        "usd": float(summary.usd),
+        "aufrufe": summary.calls,
+        "unbekannt": summary.unknown,
+        "geschaetzt": summary.estimated,
+    }
+
+
+def _entry_dict(entry: costs.Entry) -> dict:
+    return {
+        "zeitstempel": entry.timestamp,
+        "befehl": entry.command,
+        "modell": entry.model,
+        "groesse": entry.size,
+        "qualitaet": entry.quality,
+        "anzahl": entry.count,
+        "tokens": _tokens_dict(entry.tokens),
+        "usd": float(entry.usd),
+        "kostenvermerk": entry.note,
+        "ausgabepfad": entry.output,
+        "arbeitsverzeichnis": entry.workdir,
+    }
 
 
 def cmd_models(args: argparse.Namespace) -> int:
@@ -71,11 +584,13 @@ def cmd_models(args: argparse.Namespace) -> int:
         tiers_by_model.setdefault(tier.model, []).append(name)
 
     for model_id in listed:
+        # Die ids hat api.list_models geprüft (druckbar, ohne Leerraum); die
+        # Namen der Stufen stammen aus der Konfiguration und bleiben eine Zeile.
         names = tiers_by_model.get(model_id)
         if names:
-            _out(f"{model_id}  [Stufe {', '.join(sorted(names))}]")
+            print(f"{model_id}  [Stufe {one_line(', '.join(sorted(names)))}]")
         else:
-            _out(model_id)
+            print(model_id)
 
     for name, tier in sorted(config.tiers.items()):
         if tier.model not in listed:
@@ -125,7 +640,7 @@ def _run(argv: Sequence[str] | None) -> int:
         return func(args)
     except KBilderError as exc:
         _report(str(exc))
-        return EXIT_ERROR
+        return exc.exit_code
     except BrokenPipeError:
         raise
     except Exception as exc:
@@ -133,13 +648,9 @@ def _run(argv: Sequence[str] | None) -> int:
         # den Key zitieren, und sein Text wäre nicht deutsch.
         _report(
             f"Unerwarteter Fehler ({type(exc).__name__}); "
-            "das ist ein Fehler in k-bilder, nicht in der Eingabe."
+            "vermutlich ein Fehler in k-bilder selbst."
         )
         return EXIT_ERROR
-
-
-def _out(line: str) -> None:
-    print(one_line(line))
 
 
 def _report(message: str, prefix: str = "k-bilder: ") -> None:

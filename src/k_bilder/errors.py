@@ -8,6 +8,8 @@ import errno
 class KBilderError(Exception):
     """Basis aller erwarteten Fehler; der Text ist die Meldung für den Nutzer."""
 
+    exit_code = 1
+
 
 class ConfigError(KBilderError):
     """Die Konfiguration ist nicht lesbar oder enthält einen falschen Wert."""
@@ -19,6 +21,24 @@ class KeyNotFoundError(KBilderError):
 
 class ApiError(KBilderError):
     """Die API hat den Aufruf abgelehnt oder war nicht erreichbar."""
+
+
+class InputError(KBilderError):
+    """Eine Eingabe taugt nicht: Größe, Ausgabepfad, Prompt, Referenzbild, Maske."""
+
+
+class ImageError(KBilderError):
+    """Ein Bild der Antwort taugt nicht oder ließ sich nicht schreiben."""
+
+
+class CostLogError(KBilderError):
+    """Das Kostenlog ist nicht lesbar oder nicht beschreibbar."""
+
+
+class LimitReachedError(KBilderError):
+    """Das Kostenlimit des Monats ist erreicht; es wird kein Bild erzeugt."""
+
+    exit_code = 3
 
 
 def one_line(text: str) -> str:
@@ -44,6 +64,9 @@ _OS_REASONS = {
     errno.EIO: "Ein-/Ausgabefehler",
     errno.ENOSPC: "kein Platz mehr auf dem Datenträger",
     errno.EMFILE: "zu viele offene Dateien",
+    errno.EEXIST: "ist schon vorhanden",
+    errno.EROFS: "das Dateisystem ist nur lesbar",
+    errno.EFBIG: "die Datei wird zu groß",
 }
 
 

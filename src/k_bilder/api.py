@@ -1,4 +1,4 @@
-"""Zugang zur OpenAI-API: Client aus Key und base_url, Modellliste, Fehlertexte."""
+"""Zugang zur OpenAI-API: Client aus Key und base_url, Modellliste, Bildaufrufe, Fehlertexte."""
 
 from __future__ import annotations
 
@@ -62,10 +62,15 @@ def create_client(config: Config, key: str | None = None) -> Any:
         ) from None
 
 
+def _client_key(client: Any) -> str | None:
+    """Der Key des Clients, um fremden Text in Meldungen darauf zu prüfen."""
+    key = getattr(client, "api_key", None)
+    return key if isinstance(key, str) else None
+
+
 def list_models(client: Any) -> list[str]:
     """Alle Modell-ids, die der Key bei der API sieht, sortiert."""
-    key = getattr(client, "api_key", None)
-    key = key if isinstance(key, str) else None
+    key = _client_key(client)
     try:
         ids = {model.id for model in client.models.list()}
         if not all(_is_model_id(model_id, key) for model_id in ids):
@@ -93,6 +98,99 @@ def _is_model_id(model_id: Any, key: str | None) -> bool:
 def list_image_models(client: Any) -> list[str]:
     """Die Bildmodelle des Keys: ids, die mit gpt-image oder dall-e beginnen."""
     return [m for m in list_models(client) if m.startswith(IMAGE_MODEL_PREFIXES)]
+
+
+def generate(
+    client: Any,
+    *,
+    model: str,
+    prompt: str,
+    size: str,
+    quality: str,
+    output_format: str,
+    output_compression: int | None = None,
+    background: str | None = None,
+    n: int = 1,
+) -> Any:
+    """Ruft `images.generate`; gibt die Antwort des SDK zurück."""
+    params = _image_params(
+        model, prompt, size, quality, output_format, output_compression, background, n
+    )
+    return _call(client, "generate", params)
+
+
+def edit(
+    client: Any,
+    *,
+    images: list[tuple[str, bytes, str]],
+    mask: tuple[str, bytes, str] | None = None,
+    model: str,
+    prompt: str,
+    size: str,
+    quality: str,
+    output_format: str,
+    output_compression: int | None = None,
+    background: str | None = None,
+    n: int = 1,
+) -> Any:
+    """Ruft `images.edit` mit Referenzbildern als (Name, Bytes, MIME-Typ)."""
+    params = _image_params(
+        model, prompt, size, quality, output_format, output_compression, background, n
+    )
+    # Ein einzelnes Bild geht als Datei, mehrere als Liste (image[]).
+    params["image"] = images[0] if len(images) == 1 else list(images)
+    if mask is not None:
+        params["mask"] = mask
+    return _call(client, "edit", params)
+
+
+def _image_params(
+    model: str,
+    prompt: str,
+    size: str,
+    quality: str,
+    output_format: str,
+    output_compression: int | None,
+    background: str | None,
+    n: int,
+) -> dict[str, Any]:
+    params: dict[str, Any] = {
+        "model": model,
+        "prompt": prompt,
+        "size": size,
+        "quality": quality,
+        "output_format": output_format,
+        "n": n,
+    }
+    if output_compression is not None:
+        params["output_compression"] = output_compression
+    if background is not None:
+        params["background"] = background
+    return params
+
+
+def _call(client: Any, method: str, params: dict[str, Any]) -> Any:
+    key = _client_key(client)
+    try:
+        return getattr(client.images, method)(**params)
+    except Exception as exc:
+        # Wie bei list_models: Auch Fehler, die nicht aus dem SDK stammen,
+        # enden als Meldung ohne Key.
+        raise ApiError(describe_error(exc, key)) from None
+
+
+def image_data(response: Any) -> list[str]:
+    """Die Bilder der Antwort als base64-Text, in ihrer Reihenfolge."""
+    data = getattr(response, "data", None)
+    if not isinstance(data, list) or not data:
+        raise ApiError("Die Antwort der API enthält kein Bild.")
+    result = []
+    for item in data:
+        b64 = getattr(item, "b64_json", None)
+        if not isinstance(b64, str) or not b64:
+            raise ApiError("Die Antwort der API enthält ein Bild ohne Daten (b64_json).")
+        result.append(b64)
+    return result
 
 
 def describe_error(exc: BaseException, key: str | None = None) -> str:
@@ -148,7 +246,7 @@ def describe_error(exc: BaseException, key: str | None = None) -> str:
             f"{_foreign_text('Meldung des SDK', str(exc), key)}"
         )
     text = one_line(text)
-    if key and quotes_key(text, key):
+    if key and key in text:
         # Kann nach dem oben Gesagten nicht eintreten; die Zusage soll aber
         # nicht davon abhängen, dass jeder Zweig richtig gebaut ist.
         return f"Fehler beim Aufruf der API ({type(exc).__name__})."

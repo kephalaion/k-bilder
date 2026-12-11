@@ -1,3 +1,4 @@
+import base64
 from types import SimpleNamespace
 
 import openai
@@ -357,3 +358,179 @@ def test_no_subcommand_shows_help(capsys):
     out = capsys.readouterr().out
     assert "Aufruf: k-bilder" in out
     assert "models" in out
+
+
+def test_timeout_error(use_client, capsys):
+    request = httpx.Request("GET", "https://api.openai.com/v1/models")
+    use_client(fake_client(error=openai.APITimeoutError(request=request)))
+    assert cli.main(["models"]) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == "k-bilder: Die API hat nicht rechtzeitig geantwortet (Zeitüberschreitung).\n"
+
+
+def test_other_sdk_error_names_kind_and_text(use_client, capsys):
+    use_client(fake_client(error=openai.OpenAIError("Antwort\nnicht lesbar")))
+    assert cli.main(["models"]) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.startswith("k-bilder: Fehler beim Aufruf der API (OpenAIError).")
+    assert "Meldung des SDK: „Antwort nicht lesbar“" in err
+    assert err.count("\n") == 1
+    assert "Traceback" not in err
+
+
+# Formen, in denen ein Server oder eine Bibliothek den Key zitieren kann.
+KEY_QUOTES = [
+    SECRET,
+    repr(SECRET.encode()),
+    repr(f"Bearer {SECRET}"),
+    SECRET.lower(),
+    SECRET.upper(),
+    SECRET[:12],  # nur der Anfang
+    "ending in " + SECRET[-5:],  # nur das Ende
+    "sk-test-******-123",  # maskiert
+    "sk-****************",  # ganz maskiert, aber als Key erkennbar
+    " ".join(SECRET),  # gesperrt
+    "\\n".join([SECRET[:11], SECRET[11:]]),  # mit eingestreuten Zeichen
+    base64.b64encode(SECRET.encode()).decode(),
+    SECRET.encode().hex(),
+    "Authorization: Bearer abc",
+]
+
+
+def error_of_kind(kind, message):
+    if kind == "403":
+        return status_error(openai.PermissionDeniedError, 403, message)
+    if kind == "500":
+        return status_error(openai.InternalServerError, 500, message)
+    return openai.OpenAIError(message)
+
+
+@pytest.mark.parametrize("kind", ["403", "500", "sdk"])
+@pytest.mark.parametrize("quote", KEY_QUOTES)
+def test_foreign_text_quoting_the_key_is_withheld(use_client, capsys, kind, quote):
+    use_client(fake_client(error=error_of_kind(kind, f"Abgelehnt für {quote} heute")))
+    assert cli.main(["models"]) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "wird nicht gezeigt" in err
+    assert "Abgelehnt" not in err
+    assert quote not in err
+    assert "geheim" not in err.lower()
+    assert SECRET[-5:] not in err
+    assert err.count("\n") == 1
+
+
+@pytest.mark.parametrize("kind", ["403", "500", "sdk"])
+def test_foreign_text_without_key_is_shown(use_client, capsys, kind):
+    message = "Your organization must be verified to use the model `gpt-image-2`."
+    use_client(fake_client(error=error_of_kind(kind, message)))
+    assert cli.main(["models"]) == 1
+    err = capsys.readouterr().err
+    assert f"„{message}“" in err
+    assert "wird nicht gezeigt" not in err
+    assert err.count("\n") == 1
+
+
+def test_unverified_organisation_keeps_hint_when_text_is_withheld(use_client, capsys):
+    error = status_error(openai.PermissionDeniedError, 403, f"verify {SECRET}")
+    use_client(fake_client(error=error))
+    assert cli.main(["models"]) == 1
+    err = capsys.readouterr().err
+    assert "HTTP 403" in err
+    assert "Organisation für dieses Modell nicht verifiziert" in err
+    assert "GEHEIM" not in err
+
+
+def test_foreign_text_is_withheld_when_the_key_is_unknown():
+    error = status_error(openai.InternalServerError, 500, "irgendein Text")
+    text = api.describe_error(error)
+    assert "HTTP 500" in text
+    assert "irgendein Text" not in text
+    assert "wird nicht gezeigt" in text
+
+
+def test_long_foreign_text_is_cut(use_client, capsys):
+    use_client(fake_client(error=error_of_kind("500", "lang " * 500)))
+    assert cli.main(["models"]) == 1
+    err = capsys.readouterr().err
+    assert len(err) < 600
+    assert err.rstrip().endswith("…“")
+
+
+def status_error_with_code(code):
+    request = httpx.Request("GET", "https://api.openai.com/v1/models")
+    response = httpx.Response(429, request=request)
+    return openai.RateLimitError(
+        "zu viel", response=response, body={"message": "zu viel", "code": code}
+    )
+
+
+def test_error_code_of_the_api_is_shown(use_client, capsys):
+    use_client(fake_client(error=status_error_with_code("insufficient_quota")))
+    assert cli.main(["models"]) == 1
+    err = capsys.readouterr().err
+    assert "(HTTP 429, Code insufficient_quota)" in err
+    assert "„zu viel“" in err
+
+
+@pytest.mark.parametrize("code", [SECRET, "kein code\nzweite Zeile", "x" * 100])
+def test_error_code_that_is_no_code_is_dropped(use_client, capsys, code):
+    use_client(fake_client(error=status_error_with_code(code)))
+    assert cli.main(["models"]) == 1
+    err = capsys.readouterr().err
+    assert "(HTTP 429)" in err
+    assert "GEHEIM" not in err
+    assert err.count("\n") == 1
+
+
+@pytest.mark.parametrize(
+    "text, quoted",
+    [
+        ("Your project has no access to this model.", False),
+        ("The task-oriented endpoint is busy, request req_0123456789abcdef.", False),
+        ("Missing scopes: model.read", False),
+        ("key GEHE is wrong", True),
+        ("g-e-h-e-i-m", True),
+        ("sk-proj-****", True),
+    ],
+)
+def test_quotes_key(text, quoted):
+    assert api.quotes_key(text, SECRET) is quoted
+
+
+def test_quotes_key_ignores_public_prefix_of_real_looking_key():
+    key = "sk-proj-Zq7Lm2Xw9Rt4Vb6Nc8Hd"
+    assert not api.quotes_key("Your project must be verified.", key)
+    assert api.quotes_key("key ending in c8Hd", key)
+    assert api.quotes_key("ZQ7L", key)
+
+
+def test_quotes_key_with_short_key_without_secret_part():
+    assert api.quotes_key("der Wert ab-cd hier", "ab-cd")
+    assert not api.quotes_key("etwas anderes", "ab-cd")
+
+
+@pytest.mark.parametrize(
+    "model_id",
+    [
+        SECRET,
+        f"ft:{SECRET.lower()}",
+        "gpt-image\n2",
+        "gpt image",
+        "gpt-image\x1b[31m",
+        "",
+        "x" * 500,
+    ],
+)
+def test_model_id_that_is_no_id_never_reaches_stdout(use_client, capsys, model_id):
+    client = fake_client()
+    client.models.list = lambda: [SimpleNamespace(id="gpt-image-2"), SimpleNamespace(id=model_id)]
+    use_client(client)
+    assert cli.main(["models", "--all"]) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.startswith("k-bilder: Unter der Basis-URL antwortet nicht die erwartete API")
+    assert "GEHEIM" not in err.upper()
+    assert err.count("\n") == 1
