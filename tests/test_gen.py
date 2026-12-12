@@ -1,5 +1,6 @@
 """k-bilder gen mit gemocktem Client: Aufruf, Ausgabe, Stufen, Prüfungen vor dem Aufruf."""
 
+import csv
 import importlib
 import io
 import json
@@ -101,6 +102,11 @@ def test_variants_get_a_counter(image_client, capsys, tmp_path):
     assert not (work / "bild.webp").exists()
     lines = capsys.readouterr().out.splitlines()
     assert lines[:2] == [str(work / "bild-1.webp"), str(work / "bild-2.webp")]
+    # Das Kostenlog nennt die geschriebenen Dateien, nicht den Grundnamen von -o.
+    with open(tmp_path / "state" / "k-bilder" / "costs.csv", encoding="utf-8") as handle:
+        row = next(csv.DictReader(handle))
+    assert row["anzahl"] == "2"
+    assert row["ausgabepfad"] == f"{work / 'bild-1.webp'}; {work / 'bild-2.webp'}"
 
 
 def test_missing_directories_are_created(image_client, tmp_path):

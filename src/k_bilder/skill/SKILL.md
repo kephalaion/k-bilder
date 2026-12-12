@@ -38,7 +38,8 @@ k-bilder costs --json
 ```
 
 Weitere Optionen: `--size` (`auto`, `BREITExHÖHE` mit Kanten als Vielfache von 16, `2K`,
-`4K`), `--format webp|png|jpeg`, `--compression 0-100`, `--quality`, `--model`, `--force`.
+`4K`; ohne Angabe `auto`, bei `edit` die Größe des ersten Bilds), `--format webp|png|jpeg`,
+`--compression 0-100`, `--quality`, `--model`, `--force`.
 `k-bilder <befehl> --help` zeigt alles.
 
 ## Regeln

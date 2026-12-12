@@ -84,6 +84,36 @@ def test_edit_with_one_reference_sends_one_file(image_client, refs):
     assert "mask" not in kwargs
 
 
+def test_edit_without_size_takes_the_size_of_the_first_image(image_client, refs, capsys):
+    refs("a.webp", make_image("WEBP", size=(1536, 768)))
+    refs("b.png", make_image("PNG", size=(1024, 1024)))
+    client = image_client(make_response([make_image()]))
+    argv = ["-o", "neu.webp", "--prompt", "x", "--image", "a.webp", "--image", "b.png"]
+    assert edit(*argv) == 0
+    assert client.images.edit.call_args.kwargs["size"] == "1536x768"
+    assert capsys.readouterr().err == ""
+
+
+def test_edit_without_size_and_unusable_first_image_asks_for_auto(image_client, refs, capsys):
+    refs("a.png", make_image("PNG", size=(1000, 700)))
+    client = image_client(make_response([make_image()]))
+    assert edit("-o", "neu.webp", "--prompt", "x", "--image", "a.png") == 0
+    assert client.images.edit.call_args.kwargs["size"] == "auto"
+    err = capsys.readouterr().err
+    assert err.startswith("k-bilder: Warnung: ")
+    assert "1000x700" in err
+    assert err.count("\n") == 1
+
+
+@pytest.mark.parametrize("size, sent", [("auto", "auto"), ("1024x1024", "1024x1024")])
+def test_edit_with_size_keeps_it(image_client, refs, capsys, size, sent):
+    refs("a.webp", make_image("WEBP", size=(1536, 768)))
+    client = image_client(make_response([make_image()]))
+    assert edit("-o", "neu.webp", "--prompt", "x", "--image", "a.webp", "--size", size) == 0
+    assert client.images.edit.call_args.kwargs["size"] == sent
+    assert capsys.readouterr().err == ""
+
+
 def test_local_file_name_is_not_sent(image_client, refs):
     refs("geheimes projekt \udcff.png", make_image("PNG"))
     client = image_client(make_response([make_image()]))

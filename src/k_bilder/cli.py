@@ -69,7 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
         "an den Ausgabepfad.",
     )
     _add_job_options(gen)
-    _add_picture_options(gen)
+    _add_picture_options(gen, size_default="auto")
     gen.set_defaults(func=cmd_gen)
 
     edit = subparsers.add_parser(
@@ -95,7 +95,10 @@ def build_parser() -> argparse.ArgumentParser:
         "werden die durchsichtigen Stellen",
     )
     _add_job_options(edit)
-    _add_picture_options(edit)
+    _add_picture_options(
+        edit,
+        size_default="die Größe des ersten Bilds, wenn die API sie annimmt, sonst auto",
+    )
     edit.set_defaults(func=cmd_edit)
 
     sticker = subparsers.add_parser(
@@ -307,14 +310,13 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_picture_options(parser: argparse.ArgumentParser) -> None:
+def _add_picture_options(parser: argparse.ArgumentParser, size_default: str) -> None:
     """Optionen für Größe, Format und Anzahl (gen und edit)."""
     parser.add_argument(
         "--size",
-        default="auto",
         metavar="GRÖSSE",
         help="auto, BREITExHÖHE (Kanten Vielfache von 16) oder die Kürzel "
-        "2K (2048x2048) und 4K (3840x2160); Standard: auto",
+        f"2K (2048x2048) und 4K (3840x2160); Standard: {size_default}",
     )
     parser.add_argument(
         "--format",
@@ -381,8 +383,29 @@ def cmd_edit(args: argparse.Namespace) -> int:
     if args.mask is not None:
         mask = images.read_reference(args.mask, "Die Maske")
         images.check_mask(mask, references[0])
+    if args.size is None:
+        picture["size"] = _size_of_first(references[0])
     job = jobs.Job(command="edit", **common, **picture, references=references, mask=mask)
     return _finish(jobs.run(job, config, warn=_warn), args.json)
+
+
+def _size_of_first(first: images.Reference) -> str:
+    """Ohne --size bekommt edit die Größe des ersten Bilds.
+
+    Mit `auto` wählt die API selbst und weicht dabei vom Eingabebild ab
+    (geprüft am 2026-12-12: aus 1536x768 wurde 1774x887). Nimmt die API die
+    Größe des Bilds nicht an, bleibt es bei `auto`, mit einer Warnung.
+    """
+    size = images.fitting_size(first.size)
+    if size is not None:
+        return size
+    width, height = first.size
+    _warn(
+        f"Das erste Bild {first.path} ist {width}x{height} px groß; diese Größe nimmt "
+        "die API nicht an, sie wählt die Größe des Ergebnisses selbst (auto). Eine "
+        "feste Größe gibt --size vor."
+    )
+    return "auto"
 
 
 def cmd_sticker(args: argparse.Namespace) -> int:
@@ -442,7 +465,7 @@ def _picture_inputs(args: argparse.Namespace, output: Path) -> dict:
             images.DEFAULT_COMPRESSION if args.compression is None else args.compression
         )
     return {
-        "size": images.parse_size(args.size),
+        "size": images.parse_size(args.size) if args.size is not None else "auto",
         "file_format": file_format,
         "compression": compression,
         "count": args.count,

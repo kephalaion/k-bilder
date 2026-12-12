@@ -54,6 +54,14 @@ def parse_size(text: str) -> str:
     return f"{width}x{height}"
 
 
+def fitting_size(size: tuple[int, int]) -> str | None:
+    """`BREITExHÖHE`, wenn die API diese Größe annimmt, sonst None."""
+    width, height = size
+    if _size_violation(width, height) is not None:
+        return None
+    return f"{width}x{height}"
+
+
 def _size_violation(width: int, height: int) -> str | None:
     if width == 0 or height == 0:
         return "beide Kanten müssen länger als 0 px sein"

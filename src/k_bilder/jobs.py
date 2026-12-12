@@ -123,7 +123,7 @@ def run(job: Job, config: Config, warn: Callable[[str], None]) -> Result:
     else:
         response = api.generate(client, **params)
 
-    entry = _log_entry(job, response)
+    entry = _log_entry(job, response, paths)
     result = Result(
         files=[],
         model=job.model,
@@ -174,7 +174,7 @@ def _finish_picture(job: Job, b64: str) -> bytes:
     return images.to_format(data, job.file_format, job.compression)
 
 
-def _log_entry(job: Job, response: Any) -> costs.Entry:
+def _log_entry(job: Job, response: Any, paths: list[Path]) -> costs.Entry:
     tokens = costs.tokens_of(response)
     usd, note = costs.cost(job.model, tokens)
     data = getattr(response, "data", None)
@@ -188,7 +188,8 @@ def _log_entry(job: Job, response: Any) -> costs.Entry:
         tokens=tokens,
         usd=usd,
         note=note,
-        output=str(job.output),
+        # Alle Dateien des Aufrufs, bei Varianten mit Zähler.
+        output=costs.OUTPUT_SEPARATOR.join(str(path) for path in paths),
         workdir=costs.workdir(),
     )
 

@@ -141,7 +141,7 @@ Optionen der Bildbefehle:
 | `--prompt TEXT`, `--prompt-file DATEI` | der Prompt; `--prompt-file -` liest stdin; UTF-8, mit BOM auch UTF-16 |
 | `--stufe STUFE` | Stufe aus der Konfiguration (`hoch`, `guenstig` oder eigene) |
 | `--model M`, `--quality Q` | überschreiben Modell bzw. Qualität der Stufe einzeln |
-| `--size` | `auto`, `BREITExHÖHE`, `2K` = 2048x2048, `4K` = 3840x2160 (nicht bei `sticker`) |
+| `--size` | `auto`, `BREITExHÖHE`, `2K` = 2048x2048, `4K` = 3840x2160; Standard `auto`, bei `edit` die Größe des ersten Bilds (nicht bei `sticker`) |
 | `--format webp\|png\|jpeg` | Format; ohne Angabe aus der Endung von `-o`, sonst WebP (nicht bei `sticker`) |
 | `--compression 0-100` | nur WebP und JPEG; Standard 80 (nicht bei `sticker`) |
 | `-n ANZAHL` | 1 bis 10 Varianten; ab 2 mit Zähler: `bild-1.webp`, `bild-2.webp` (nicht bei `sticker`) |
@@ -153,7 +153,10 @@ Optionen der Bildbefehle:
 
 Größen prüft k-bilder vor dem Aufruf: beide Kanten Vielfache von 16, keine über 3840 px,
 Seitenverhältnis höchstens 3:1, 655.360 bis 8.294.400 Pixel; die Meldung nennt die
-verletzte Regel. Eine bekannte Endung von `-o` muss zum Format passen; eine unbekannte wird
+verletzte Regel. Bei `auto` wählt die API die Größe selbst, bei `edit` auch abweichend vom
+Eingabebild (aus 1536x768 wurde 1774x887). Ohne `--size` schickt `edit` deshalb die Größe
+des ersten `--image`; nimmt die API sie nach diesen Regeln nicht an, bleibt es bei `auto`
+mit einer Warnung auf stderr. Eine bekannte Endung von `-o` muss zum Format passen; eine unbekannte wird
 abgelehnt, ohne Endung gilt das Format. Liefert die API (etwa hinter einem Proxy) ein
 anderes Format als verlangt, rechnet Pillow es um.
 
@@ -223,7 +226,8 @@ Bild-Input). Output-Tokens zählen immer zum Preis für Bild-Output.
 Das Kostenlog liegt je Rechner unter `~/.local/state/k-bilder/costs.csv` (mit
 `XDG_STATE_HOME` unter `$XDG_STATE_HOME/k-bilder/costs.csv`): eine CSV-Zeile je Aufruf der
 API mit Zeitstempel (Ortszeit), Befehl, Modell, Größe, Qualität, Anzahl, Tokens (Text-Input,
-Bild-Input, Output), USD, Kostenvermerk, Ausgabepfad und Arbeitsverzeichnis. Geschrieben
+Bild-Input, Output), USD, Kostenvermerk, Ausgabepfad und Arbeitsverzeichnis. Bei mehreren Varianten stehen im
+Ausgabepfad alle Dateien des Aufrufs, getrennt durch `; `. Geschrieben
 wird anhängend und mit Dateisperre, weil mehrere Sitzungen gleichzeitig Bilder erzeugen
 können. Die Zeile entsteht unmittelbar nach der Antwort, vor jeder weiteren Prüfung und vor
 dem Schreiben der Dateien; was die API berechnet hat, steht also auch dann im Log, wenn

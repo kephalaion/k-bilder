@@ -72,6 +72,9 @@ HEADER = (
     "arbeitsverzeichnis",
 )
 
+# Trennt in der Spalte ausgabepfad die Dateien eines Aufrufs mit mehreren Varianten.
+OUTPUT_SEPARATOR = "; "
+
 _USD_PLACES = Decimal("0.000001")
 _MILLION = Decimal(1_000_000)
 _MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")

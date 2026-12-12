@@ -188,3 +188,11 @@ def test_to_format_rejects_non_image():
     with pytest.raises(ImageError) as excinfo:
         images.to_format(b"kein Bild", "webp", 80)
     assert "kein lesbares Bild" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "size, expected",
+    [((1536, 768), "1536x768"), ((1024, 1024), "1024x1024"), ((1000, 700), None), ((40, 30), None)],
+)
+def test_fitting_size(size, expected):
+    assert images.fitting_size(size) == expected
